@@ -147,7 +147,7 @@ fn run_device(
         }
     }
 
-    let vname = format!("{VIRT_PREFIX} {name}");
+    let vname = virtual_name(&name);
     let mut vdev = VirtualDevice::builder()?
         .name(&vname)
         .with_relative_axes(&axes)?
@@ -357,4 +357,65 @@ fn is_mouse_like(dev: &Device) -> bool {
         .supported_relative_axes()
         .is_some_and(|s| s.contains(RelativeAxisType::REL_WHEEL) || s.contains(REL_WHEEL_HI));
     has_btn || has_wheel
+}
+
+/// Longest name evdev's uinput builder accepts: it asserts
+/// `len + 1 < UINPUT_MAX_NAME_SIZE` (80), i.e. at most 78 bytes.
+const MAX_VIRT_NAME: usize = 78;
+
+/// Name for a device's virtual twin: `VIRT_PREFIX` plus the real name, cut to
+/// fit uinput (issue #1: long names panicked the daemon). Only the tail is cut,
+/// so the prefix survives and `is_target_mouse` still skips our own devices.
+fn virtual_name(name: &str) -> String {
+    let mut v = format!("{VIRT_PREFIX} {name}");
+    if v.len() > MAX_VIRT_NAME {
+        let mut end = MAX_VIRT_NAME;
+        while !v.is_char_boundary(end) {
+            end -= 1;
+        }
+        v.truncate(end);
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // evdev's uinput builder asserts `len + 1 < UINPUT_MAX_NAME_SIZE` (80).
+    fn fits(v: &str) -> bool {
+        v.len() + 1 < 80
+    }
+
+    #[test]
+    fn long_device_name_fits_uinput() {
+        // Reported in issue #1: this name plus the prefix is 81 bytes.
+        let v = virtual_name("Lenovo Lenovo Legion K510 Mini Pro Mechanical Gaming Keyboard Mouse");
+        assert!(fits(&v), "{} bytes: {v:?}", v.len());
+        assert!(v.starts_with("wayland-mouse Lenovo Lenovo Legion"));
+    }
+
+    #[test]
+    fn short_device_name_is_untouched() {
+        assert_eq!(
+            virtual_name("Logitech MX Master 3"),
+            "wayland-mouse Logitech MX Master 3"
+        );
+    }
+
+    #[test]
+    fn truncation_respects_utf8_boundaries() {
+        // 14 (prefix) + 63 = 77 bytes, so the 2-byte 'é' straddles the limit.
+        let name = format!("{}é tail", "a".repeat(63));
+        let v = virtual_name(&name);
+        assert!(fits(&v), "{} bytes: {v:?}", v.len());
+        assert!(v.ends_with('a'));
+    }
+
+    #[test]
+    fn prefix_survives_truncation() {
+        let v = virtual_name(&"x".repeat(500));
+        assert!(fits(&v));
+        assert!(v.contains(VIRT_PREFIX));
+    }
 }
